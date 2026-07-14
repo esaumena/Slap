@@ -1,0 +1,14 @@
+# Build artifacts (shipped as release assets, not committed)
+build/
+dist/
+*.egg-info/
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS / local
+.DS_Store
+.claude/settings.local.json
+
+# Local runtime files live in $HOME (~/.slap.json, ~/.slap.log) — never here
