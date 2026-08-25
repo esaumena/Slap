@@ -6,7 +6,8 @@ Slap lives in your menu bar and fires a full-screen alert when a meeting is abou
 
 ## What it does
 
-- Shows a **👋 icon in the menu bar** with a horizontal **day timeline** and your next meetings
+- Shows a **👋 icon in the menu bar** that reads out the meeting you're in (`👋 Sprint Planning 5min left`) or the one about to start (`👋 Design Review in 22min`)
+- Opens onto a horizontal **day timeline** and your next meetings
 - Fires a **pulsing full-screen alert** with sound when a meeting is due
 - Sends a **macOS notification banner** that appears even in a fullscreen app (Chrome, VS Code, etc.)
 - Clicking a meeting or the **Join Meeting** button opens the Google Meet / Zoom link directly
@@ -49,6 +50,7 @@ The menu is organized into two submenus plus the essentials:
 
 | Menu | Item | What it does |
 |---|---|---|
+| — | **Menu bar title** | The meeting in progress (`👋 Sprint Planning 5min left`), or the next one if it starts within 30 min (`👋 Design Review in 22min`). Just **👋** otherwise. Blocks you've marked *free* are ignored, and long names are truncated |
 | — | **Day timeline** | The strip at the top: meeting blocks, free gaps, and a live “now” line for the next 4 hours |
 | — | **Next meetings** | Your upcoming meetings; click one to open its link |
 | **Preferences** | Pause Alerts | Silence alerts temporarily |

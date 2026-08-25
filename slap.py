@@ -51,7 +51,7 @@ from AppKit import (NSView, NSViewWidthSizable, NSColor, NSBezierPath, NSFont,
                     NSFontAttributeName)
 from Foundation import NSMakeRect, NSMakePoint, NSMakeSize, NSString
 
-__version__ = "1.0.0"   # bump per release; setup_app.py reads this for the bundle
+__version__ = "1.1.0"   # bump per release; setup_app.py reads this for the bundle
 
 # Auto-update: the bundled app checks this repo's latest GitHub release and, if
 # it's newer, downloads the Slap.zip asset and swaps itself in place.
@@ -102,6 +102,11 @@ def _alert_command(payload):
 
 NUM_SLOTS = 5   # meeting slots shown in menu
 RECUR_HORIZON_DAYS = 60   # how far ahead to expand recurring meetings
+
+# Menu-bar title: the hand carries the meeting you're in, or the one about to
+# start, so the next commitment is readable without opening the menu.
+TITLE_UPCOMING_WINDOW_MIN = 30   # only preview a meeting starting this soon
+TITLE_MAX_NAME = 22              # truncate the name so the menu bar stays sane
 
 # Flash color options shown in the menu bar. The keys must match the names in
 # alert_window.FLASH_COLORS; the values are the menu labels (with a color dot).
@@ -459,6 +464,11 @@ def _parse_dt(key_str, val):
         return dt.replace(tzinfo=tz or datetime.now().astimezone().tzinfo)
     except Exception:
         return None
+
+def _mins_until(seconds):
+    """Whole minutes, rounded up — a countdown should never read '0min' while
+    there's still time on the clock."""
+    return int(seconds // 60) + (1 if seconds % 60 else 0)
 
 def _unescape(s):
     return s.replace('\\,',',').replace('\\n','\n').replace('\\;',';').replace('\\\\','\\').strip()
@@ -850,8 +860,7 @@ class SlapChecker:
 
 class SlapApp(rumps.App):
 
-    ICON_ACTIVE = "👋"
-    ICON_PAUSED = "👋"   # keep the hand only; paused state shows in the menu text
+    ICON_ACTIVE = "👋"   # paused state shows in the menu text, not the icon
 
     def __init__(self):
         self._paused = False
@@ -1028,6 +1037,40 @@ class SlapApp(rumps.App):
         except Exception as e:
             log(f"Failed to launch alert window: {e}")
 
+    # ── Menu-bar title ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def _short_title(title):
+        t = ' '.join(title.split())
+        return (t[:TITLE_MAX_NAME - 1] + '…') if len(t) > TITLE_MAX_NAME else t
+
+    def _title_text(self, now):
+        """What the menu bar reads: the meeting in progress, else the one about
+        to start, else just the hand.
+
+        Blocks marked free (TRANSP:TRANSPARENT) are skipped — focus holds and
+        FYI blocks shouldn't squat in the menu bar all afternoon.
+        """
+        busy = [e for e in self.checker.events if not e.get('free')]
+
+        live = [e for e in busy if e['start'] <= now < e['end']]
+        if live:
+            e = min(live, key=lambda e: e['end'])      # the one ending soonest
+            return (f"{self.ICON_ACTIVE} {self._short_title(e['title'])} "
+                    f"{_mins_until(e['end'] - now)}min left")
+
+        soon = [e for e in busy
+                if now < e['start'] <= now + TITLE_UPCOMING_WINDOW_MIN * 60]
+        if soon:
+            e = min(soon, key=lambda e: e['start'])
+            return (f"{self.ICON_ACTIVE} {self._short_title(e['title'])} "
+                    f"in {_mins_until(e['start'] - now)}min")
+
+        return self.ICON_ACTIVE
+
+    def _refresh_title(self, now=None):
+        self.title = self._title_text(time.time() if now is None else now)
+
     # ── Menu refresh ───────────────────────────────────────────────────────
 
     @staticmethod
@@ -1100,6 +1143,7 @@ class SlapApp(rumps.App):
     def _refresh_menu(self):
         now      = time.time()
         self._refresh_timeline(now)
+        self._refresh_title(now)
         upcoming = sorted(
             [e for e in self.checker.events if e['end'] > now],
             key=lambda e: e['start']
@@ -1136,7 +1180,7 @@ class SlapApp(rumps.App):
                 t    = dt.strftime('%-I:%M %p')
                 name = e['title'][:34] + ('…' if len(e['title']) > 34 else '')
                 # Add "in Xm" indicator for meetings within 60 min
-                diff_min = int((e['start'] - now) / 60)
+                diff_min = _mins_until(e['start'] - now)
                 badge = f"  ⚡in {diff_min}m" if 0 < diff_min <= 60 else ""
                 url = e.get('join_url') or 'https://calendar.google.com'
                 slot.title = f"   {t}  {name}{badge}"
@@ -1251,15 +1295,15 @@ class SlapApp(rumps.App):
     def _toggle_pause(self, _):
         self._paused = not self._paused
         if self._paused:
-            self.title              = self.ICON_PAUSED
             self._pause_item.title  = "Resume Alerts"
             self._status_item.title = f"👋 Slap is paused · v{__version__}"
             log("Alerts paused")
         else:
-            self.title              = self.ICON_ACTIVE
             self._pause_item.title  = "Pause Alerts"
             self._status_item.title = f"👋 Slap is running · v{__version__}"
             log("Alerts resumed")
+        # Pausing silences alerts, not the meeting readout — repaint, don't wipe.
+        self._refresh_title()
 
     LAUNCHD_LABEL = 'com.slap'
 
