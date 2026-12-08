@@ -292,8 +292,12 @@ def _calendar_owner(ics_url):
 
 
 def _rsvp_tag(e):
-    """Suffix marking a meeting you answered Maybe or No to."""
-    return "  · Maybe" if e.get('maybe') else "  · Declined" if e.get('declined') else ""
+    """Suffix marking a meeting you answered Maybe or No to, or haven't answered."""
+    if e.get('maybe'):
+        return "  · Maybe"
+    if e.get('declined'):
+        return "  · Declined"
+    return "  · Not answered" if e.get('unanswered') else ""
 
 
 def parse_ics(text, owner=None):
@@ -359,6 +363,7 @@ def parse_ics(text, owner=None):
             'free': transp == 'TRANSPARENT',
             'maybe': partstat == 'TENTATIVE',   # RSVP'd "Maybe"
             'declined': partstat == 'DECLINED',
+            'unanswered': partstat == 'NEEDS-ACTION',
             'rrule': rrule_str, 'recurrence_id': recurrence_id, 'exdates': exdates,
         })
 
@@ -412,6 +417,7 @@ def _build_events(records):
                            'url': r['url'], 'join_url': r['join_url'],
                            'free': r.get('free', False), 'maybe': r.get('maybe', False),
                            'declined': r.get('declined', False),
+                           'unanswered': r.get('unanswered', False),
                            '_override': is_override}
 
     for r in records:
@@ -689,6 +695,8 @@ class TimelineView(NSView):
         col_meet_hi   = c(0.40, 0.62, 1.0, 1.0)
         col_maybe     = c(0.231, 0.510, 0.965, 0.30)   # RSVP'd "Maybe": see-through fill
         col_declined  = c(1, 1, 1, 0.14)               # declined: faint grey
+        col_unanswered    = c(0.96, 0.65, 0.14, 1.0)   # not answered yet: amber
+        col_unanswered_hi = c(1.0, 0.76, 0.35, 1.0)
         col_dim       = c(1, 1, 1, 0.60)
         col_faint     = c(1, 1, 1, 0.34)
 
@@ -770,6 +778,8 @@ class TimelineView(NSView):
                 (col_meet_hi if hot else col_meet).set()
                 bp.setLineWidth_(2.0 if hot else 1.0)
                 bp.stroke()
+            elif m.get('unanswered'):
+                (col_unanswered_hi if hot else col_unanswered).set(); bp.fill()
             else:
                 (col_meet_hi if hot else col_meet).set(); bp.fill()
             self._blocks.append((x + 1, ly + 2, x + 1 + (w - 2), ly + 2 + (laneH - 4), idx))
@@ -1143,7 +1153,8 @@ class SlapApp(rumps.App):
         meetings  = [
             {'start': e['start'], 'end': e['end'], 'title': e['title'],
              'free': e.get('free', False), 'maybe': e.get('maybe', False),
-             'declined': e.get('declined', False)}
+             'declined': e.get('declined', False),
+             'unanswered': e.get('unanswered', False)}
             for e in self.checker.events
             if e['end'] > win_start and e['start'] < win_end
         ]
