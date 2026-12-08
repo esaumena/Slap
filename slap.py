@@ -22,6 +22,7 @@ import shutil
 import shlex
 import urllib.request
 import urllib.error
+import urllib.parse
 import objc
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
@@ -51,7 +52,7 @@ from AppKit import (NSView, NSViewWidthSizable, NSColor, NSBezierPath, NSFont,
                     NSFontAttributeName)
 from Foundation import NSMakeRect, NSMakePoint, NSMakeSize, NSString
 
-__version__ = "1.1.0"   # bump per release; setup_app.py reads this for the bundle
+__version__ = "1.2.0"   # bump per release; setup_app.py reads this for the bundle
 
 # Auto-update: the bundled app checks this repo's latest GitHub release and, if
 # it's newer, downloads the Slap.zip asset and swaps itself in place.
@@ -271,7 +272,7 @@ def fetch_ics(ics_url, etag=None, last_modified=None):
             text   = resp.read().decode('utf-8', errors='replace')
             n_etag = resp.headers.get('ETag')
             n_lm   = resp.headers.get('Last-Modified')
-        events = parse_ics(text)
+        events = parse_ics(text, _calendar_owner(ics_url))
         log(f"Fetched {len(events)} events (feed changed)")
         return 'modified', events, n_etag or etag, n_lm or last_modified
     except urllib.error.HTTPError as e:
@@ -284,7 +285,22 @@ def fetch_ics(ics_url, etag=None, last_modified=None):
         log(f"Fetch error: {e}")
         return 'error', None, etag, last_modified
 
-def parse_ics(text):
+def _calendar_owner(ics_url):
+    """The email whose calendar the feed is, from Google's /calendar/ical/<email>/ path."""
+    m = re.search(r'/ical/([^/]+)/', ics_url or '')
+    return urllib.parse.unquote(m.group(1)).lower() if m else None
+
+
+def _rsvp_tag(e):
+    """Suffix marking a meeting you answered Maybe or No to, or haven't answered."""
+    if e.get('maybe'):
+        return "  · Maybe"
+    if e.get('declined'):
+        return "  · Declined"
+    return "  · Not answered" if e.get('unanswered') else ""
+
+
+def parse_ics(text, owner=None):
     text = re.sub(r'\r?\n[ \t]', '', text)
     records = []
     for raw in re.split(r'BEGIN:VEVENT', text)[1:]:
@@ -295,6 +311,7 @@ def parse_ics(text):
         exdates       = []      # occurrences the organizer cancelled/removed
         rrule_str     = None    # recurrence rule (RRULE) if this is a series master
         recurrence_id = None    # set → this block overrides one occurrence
+        partstat      = None    # the owner's RSVP (ACCEPTED, TENTATIVE, …)
         for line in block.splitlines():
             if ':' not in line:
                 continue
@@ -304,6 +321,9 @@ def parse_ics(text):
                 status = val.strip().upper()
             elif kn == 'TRANSP':
                 transp = val.strip().upper()
+            elif kn == 'ATTENDEE' and owner and val.strip().lower() == f'mailto:{owner}':
+                m = re.search(r';PARTSTAT=([A-Z-]+)', kf.upper())
+                partstat = m.group(1) if m else None
             elif kn == 'RRULE':
                 rrule_str = val.strip()
             elif kn == 'RECURRENCE-ID':
@@ -341,6 +361,9 @@ def parse_ics(text):
             'uid': uid, 'title': title, 'start_dt': start_dt, 'duration': duration,
             'location': location, 'url': url, 'join_url': join_url,
             'free': transp == 'TRANSPARENT',
+            'maybe': partstat == 'TENTATIVE',   # RSVP'd "Maybe"
+            'declined': partstat == 'DECLINED',
+            'unanswered': partstat == 'NEEDS-ACTION',
             'rrule': rrule_str, 'recurrence_id': recurrence_id, 'exdates': exdates,
         })
 
@@ -392,7 +415,10 @@ def _build_events(records):
             events[key] = {'uid': r['uid'], 'title': r['title'], 'start': ts,
                            'end': ts + r['duration'], 'location': r['location'],
                            'url': r['url'], 'join_url': r['join_url'],
-                           'free': r.get('free', False), '_override': is_override}
+                           'free': r.get('free', False), 'maybe': r.get('maybe', False),
+                           'declined': r.get('declined', False),
+                           'unanswered': r.get('unanswered', False),
+                           '_override': is_override}
 
     for r in records:
         exd = {round(d.timestamp()) for d in r['exdates']}
@@ -667,6 +693,10 @@ class TimelineView(NSView):
         col_free_txt  = c(0.35, 0.78, 0.56, 1.0)
         col_now       = c(1.0, 0.42, 0.35, 1.0)
         col_meet_hi   = c(0.40, 0.62, 1.0, 1.0)
+        col_maybe     = c(0.231, 0.510, 0.965, 0.30)   # RSVP'd "Maybe": see-through fill
+        col_declined  = c(1, 1, 1, 0.14)               # declined: faint grey
+        col_unanswered    = c(0.96, 0.65, 0.14, 1.0)   # not answered yet: amber
+        col_unanswered_hi = c(1.0, 0.76, 0.35, 1.0)
         col_dim       = c(1, 1, 1, 0.60)
         col_faint     = c(1, 1, 1, 0.34)
 
@@ -676,7 +706,8 @@ class TimelineView(NSView):
         hover = getattr(self, '_hover', -1)
         label, is_current = None, False
         if 0 <= hover < len(self._meetings):
-            label = self._meetings[hover]['title']
+            m = self._meetings[hover]
+            label = m['title'] + _rsvp_tag(m)
         else:
             ordered = sorted(self._meetings, key=lambda m: m['start'])
             cur  = next((m for m in ordered if m['start'] <= self._now < m['end']), None)
@@ -709,7 +740,8 @@ class TimelineView(NSView):
         tpath.addClip()
 
         busy = sorted((max(m['start'], ws), min(m['end'], we)) for m in self._meetings
-                      if not m.get('free') and m['end'] > ws and m['start'] < we)
+                      if not (m.get('free') or m.get('declined'))
+                      and m['end'] > ws and m['start'] < we)
         cur, gaps = ws, []
         for a, b in busy:
             if a > cur:
@@ -739,6 +771,15 @@ class TimelineView(NSView):
                 except Exception:
                     pass
                 bp.stroke()
+            elif m.get('declined'):
+                (col_meet_hi if hot else col_declined).set(); bp.fill()
+            elif m.get('maybe'):
+                col_maybe.set(); bp.fill()
+                (col_meet_hi if hot else col_meet).set()
+                bp.setLineWidth_(2.0 if hot else 1.0)
+                bp.stroke()
+            elif m.get('unanswered'):
+                (col_unanswered_hi if hot else col_unanswered).set(); bp.fill()
             else:
                 (col_meet_hi if hot else col_meet).set(); bp.fill()
             self._blocks.append((x + 1, ly + 2, x + 1 + (w - 2), ly + 2 + (laneH - 4), idx))
@@ -849,6 +890,7 @@ class SlapChecker:
             if e['start'] < now - 120:                              continue
             if cfg.get('dismissed', {}).get(uid) == today:          continue
             if now < cfg.get('snoozed', {}).get(uid, 0):            continue
+            if e.get('maybe') or e.get('declined'):                 continue
             if now >= e['start'] - lead:
                 cfg.setdefault('dismissed', {})[uid] = today
                 save_config(cfg)
@@ -1048,10 +1090,11 @@ class SlapApp(rumps.App):
         """What the menu bar reads: the meeting in progress, else the one about
         to start, else just the hand.
 
-        Blocks marked free (TRANSP:TRANSPARENT) are skipped — focus holds and
-        FYI blocks shouldn't squat in the menu bar all afternoon.
+        Blocks marked free (TRANSP:TRANSPARENT) and meetings you declined are
+        skipped — focus holds and FYI blocks shouldn't squat in the menu bar all
+        afternoon.
         """
-        busy = [e for e in self.checker.events if not e.get('free')]
+        busy = [e for e in self.checker.events if not (e.get('free') or e.get('declined'))]
 
         live = [e for e in busy if e['start'] <= now < e['end']]
         if live:
@@ -1109,7 +1152,9 @@ class SlapApp(rumps.App):
         win_end   = win_start + TIMELINE_WINDOW_HOURS * 3600
         meetings  = [
             {'start': e['start'], 'end': e['end'], 'title': e['title'],
-             'free': e.get('free', False)}
+             'free': e.get('free', False), 'maybe': e.get('maybe', False),
+             'declined': e.get('declined', False),
+             'unanswered': e.get('unanswered', False)}
             for e in self.checker.events
             if e['end'] > win_start and e['start'] < win_end
         ]
@@ -1183,7 +1228,7 @@ class SlapApp(rumps.App):
                 diff_min = _mins_until(e['start'] - now)
                 badge = f"  ⚡in {diff_min}m" if 0 < diff_min <= 60 else ""
                 url = e.get('join_url') or 'https://calendar.google.com'
-                slot.title = f"   {t}  {name}{badge}"
+                slot.title = f"   {t}  {name}{_rsvp_tag(e)}{badge}"
                 slot.set_callback(lambda _, u=url: subprocess.Popen(['open', u]))
             else:
                 hdr._menuitem.setHidden_(True)
