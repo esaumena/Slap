@@ -52,7 +52,7 @@ from AppKit import (NSView, NSViewWidthSizable, NSColor, NSBezierPath, NSFont,
                     NSFontAttributeName)
 from Foundation import NSMakeRect, NSMakePoint, NSMakeSize, NSString
 
-__version__ = "1.2.0"   # bump per release; setup_app.py reads this for the bundle
+__version__ = "1.2.1"   # bump per release; setup_app.py reads this for the bundle
 
 # Auto-update: the bundled app checks this repo's latest GitHub release and, if
 # it's newer, downloads the Slap.zip asset and swaps itself in place.
